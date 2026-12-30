@@ -1,0 +1,119 @@
+name: Q01-B Original Certificate Replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            g++ libgmp-dev python3-numpy \
+            python3-scipy
+
+      - name: Recover pinned Q
+        run: |
+          set -euo pipefail
+
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/RhudeJJJJ/optimizationproblems.git Q
+
+          git -C Q sparse-checkout init --cone
+          git -C Q sparse-checkout set AC1-Q
+
+          git -C Q checkout \
+            0678d1a68b6446e56c2a2678a587977cd0b5655b
+
+          mkdir -p evidence
+
+          git -C Q rev-parse HEAD \
+            > evidence/source.commit
+
+      - name: Verify original manifest
+        run: |
+          set -euo pipefail
+          cd Q/AC1-Q
+
+          sha256sum -c SHA256SUMS \
+            | tee ../../evidence/integrity.log
+
+      - name: Independent witness inspection
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY' | tee evidence/witness.log
+          import gzip
+          import struct
+          import hashlib
+          from fractions import Fraction
+          from pathlib import Path
+
+          p = Path("Q/AC1-Q/Q.u64le.gz")
+          raw = gzip.decompress(p.read_bytes())
+
+          assert len(raw) % 8 == 0
+
+          N = len(raw) // 8
+          S = 0
+          maximum = 0
+          zeros = 0
+
+          for (x,) in struct.iter_unpack("<Q", raw):
+              S += x
+              maximum = max(maximum, x)
+              zeros += (x == 0)
+
+          assert N == 989586
+          assert S == 8913398255119329127530
+
+          P = 60319548630833745700227116329018795377
+
+          q = Fraction(2*N*P, S*S)
+
+          assert q < Fraction("1.502640182967427845")
+
+          print("N:", N)
+          print("MASS:", S)
+          print("MAX_HEIGHT:", maximum)
+          print("ZERO_CELLS:", zeros)
+          print("RAW_SHA256:", hashlib.sha256(raw).hexdigest())
+          print("EXACT_RATIO:", q)
+          print("WITNESS STRUCTURE: PASS")
+          PY
+
+      - name: Replay original exact certificate
+        run: |
+          set -euo pipefail
+          cd Q/AC1-Q
+
+          /usr/bin/time -v bash replay.sh \
+            2>&1 | tee ../../evidence/replay.log
+
+      - name: Collect methodology
+        if: always()
+        run: |
+          mkdir -p evidence/method
+
+          if [ -d Q/AC1-Q ]; then
+            cp Q/AC1-Q/README.md evidence/method/
+            cp Q/AC1-Q/replay.sh evidence/method/
+            cp Q/AC1-Q/check.cpp evidence/method/
+            cp Q/AC1-Q/ntt.cpp evidence/method/
+            cp -r Q/AC1-Q/search evidence/method/
+          fi
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Q01-B-EVIDENCE
+          path: evidence/
+          retention-days: 30
