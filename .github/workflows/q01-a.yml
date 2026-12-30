@@ -1,0 +1,87 @@
+name: Q01-A Source Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Recover pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/MiltonREB/sidon-autoconvolution-certificate.git R4
+
+          git -C R4 sparse-checkout init --cone
+          git -C R4 sparse-checkout set evidence/R4-2026-12-27
+          git -C R4 checkout 921327dadfdd97d158dfc6690b5ee681f20655c8
+
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/RhudeJJJJ/optimizationproblems.git Q
+
+          git -C Q sparse-checkout init --cone
+          git -C Q sparse-checkout set AC1-Q
+          git -C Q checkout 0678d1a68b6446e56c2a2678a587977cd0b5655b
+
+          git -C R4 rev-parse HEAD > evidence/R4.commit
+          git -C Q rev-parse HEAD > evidence/Q.commit
+
+      - name: Inventory and SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find R4/evidence/R4-2026-12-27 Q/AC1-Q \
+            -type f -printf '%p %s bytes\n' \
+            | sort | tee evidence/inventory.txt
+
+          find R4/evidence/R4-2026-12-27 Q/AC1-Q \
+            -type f -print0 | sort -z \
+            | xargs -0 sha256sum \
+            > evidence/SHA256SUMS
+
+          sha256sum -c evidence/SHA256SUMS \
+            | tee evidence/integrity.log
+
+      - name: Exact rational reference
+        shell: bash
+        run: |
+          python3 - <<'PY' | tee evidence/Q_reference.txt
+          from fractions import Fraction
+          from decimal import Decimal, localcontext
+
+          N = 989586
+          S = 8913398255119329127530
+          P = 60319548630833745700227116329018795377
+
+          q = Fraction(2*N*P, S*S)
+          target = Fraction("1.502640182967427845")
+
+          assert q < target
+
+          with localcontext() as ctx:
+              ctx.prec = 80
+              print("N:", N)
+              print("S:", S)
+              print("P:", P)
+              print("EXACT:", q)
+              print("DECIMAL:", Decimal(q.numerator)/Decimal(q.denominator))
+              print("RATIONAL REFERENCE: PASS")
+          PY
+
+      - name: Upload audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Q01-A-EVIDENCE
+          path: evidence/
+          retention-days: 30
